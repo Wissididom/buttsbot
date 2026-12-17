@@ -6,4 +6,6 @@ services:
       - 3000:3000
     environment:
       NODE_ENV: production
+      # Overrides PORT from .env so it always matches the port mapping above
+      PORT: 3000
     env_file: .env
