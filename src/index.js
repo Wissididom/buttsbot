@@ -45,6 +45,22 @@ const SPECIAL_RESPONSES = [
   { emoji: "😉" /*wink*/, pattern: /\b(?:please|pls|plz)\b/ },
 ];
 
+const BUTTIFY_WORD = process.env.BUTTIFY_WORD?.trim() || "butt";
+// On average, one in BUTTIFY_FREQUENCY messages gets buttified...
+const BUTTIFY_FREQUENCY = numberFromEnv("BUTTIFY_FREQUENCY", 30);
+// ...and one in BUTTIFY_RATE syllables of these messages gets replaced
+const BUTTIFY_RATE = numberFromEnv("BUTTIFY_RATE", 10);
+
+function numberFromEnv(name, defaultValue) {
+  const value = process.env[name]?.trim();
+  if (!value) return defaultValue;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 1) {
+    throw new Error(`${name} must be a number of at least 1, got "${value}"`);
+  }
+  return number;
+}
+
 let token = {
   access_token: null,
   expires_in: null,
@@ -266,8 +282,8 @@ async function handleNotification({ subscription, event }) {
     console.log(`Ignored: ${msg}`);
     return;
   }
-  if (buttifiable(msg, 30 /*frequency*/)) {
-    const buttified = buttify(msg, "butt" /*word*/, 10 /*rate*/);
+  if (buttifiable(msg, BUTTIFY_FREQUENCY)) {
+    const buttified = buttify(msg, BUTTIFY_WORD, BUTTIFY_RATE);
     if (buttified) {
       await sendMessage(
         event.broadcaster_user_id,
