@@ -34,12 +34,10 @@ async function registerChatEvent(broadcasterId, senderId) {
       secret: process.env.EVENTSUB_SECRET,
     },
   };
-  console.log(`registerChatEvent:\n${JSON.stringify(data)}`);
-  console.log({
-    Authorization: `Bearer ${token.access_token}`,
-    "Client-ID": process.env.TWITCH_CLIENT_ID,
-    "Content-Type": "application/json",
-  });
+  // Don't log the transport secret or the access token
+  console.log(
+    `registerChatEvent: ${data.type} ${JSON.stringify(data.condition)} -> ${data.transport.callback}`,
+  );
   return await fetch("https://api.twitch.tv/helix/eventsub/subscriptions", {
     method: "POST",
     headers: {
