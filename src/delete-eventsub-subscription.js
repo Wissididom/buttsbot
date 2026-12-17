@@ -1,11 +1,8 @@
 import "dotenv/config";
 import * as readline from "readline";
+import { requestToken } from "./utils.js";
 
-let token = {
-  access_token: null,
-  expires_in: null,
-  token_type: null,
-};
+let token;
 
 // https://dev.twitch.tv/docs/api/reference/#delete-eventsub-subscription
 async function deleteSubscription(id) {
@@ -34,24 +31,6 @@ async function deleteSubscription(id) {
   });
 }
 
-async function getToken() {
-  let clientCredentials = await fetch(
-    `https://id.twitch.tv/oauth2/token?client_id=${process.env.TWITCH_CLIENT_ID}&client_secret=${process.env.TWITCH_CLIENT_SECRET}&grant_type=client_credentials`,
-    {
-      method: "POST",
-    },
-  );
-  if (clientCredentials.status >= 200 && clientCredentials.status < 300) {
-    let clientCredentialsJson = await clientCredentials.json();
-    token = {
-      access_token: clientCredentialsJson.access_token,
-      expires_in: clientCredentialsJson.expires_in,
-      token_type: clientCredentialsJson.token_type,
-    };
-    return token;
-  }
-}
-
 const readlineInterface = readline.createInterface({
   input: process.stdin,
   output: process.stdout,
@@ -59,7 +38,7 @@ const readlineInterface = readline.createInterface({
 readlineInterface.question(
   "Enter the subscription id of the  EventSub-Event you wnat to delete:\n",
   async (subscription) => {
-    await getToken();
+    token = await requestToken();
     await deleteSubscription(subscription);
     readlineInterface.close();
   },
