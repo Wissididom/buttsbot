@@ -12,6 +12,9 @@ Object.assign(process.env, {
   FOR_SOURCE_ONLY: "true",
   IGNORE_REGEX: "^!\\w+",
   IGNORE_NON_SOURCE: "true",
+  BUTTIFY_WORD: "duck",
+  BUTTIFY_FREQUENCY: "",
+  BUTTIFY_RATE: "",
 });
 
 const realFetch = globalThis.fetch;
@@ -186,7 +189,7 @@ test("buttifies messages, except those matching IGNORE_REGEX", async () => {
   await post(chat("!hello"));
   assert.deepEqual(sent, []);
   await post(chat("hello"));
-  assert.deepEqual(sent, ["buttbutt"]);
+  assert.deepEqual(sent, ["duckduck"]);
 });
 
 test("gets a new token and retries once after a 401", async () => {
