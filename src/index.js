@@ -4,6 +4,7 @@ import { buttifiable, buttify } from "./buttify.js";
 import crypto from "crypto";
 import express from "express";
 import { rateLimit } from "express-rate-limit";
+import { fileURLToPath } from "url";
 import helmet from "helmet";
 import {
   authCallback,
@@ -12,7 +13,7 @@ import {
   streamerAuth,
 } from "./auth.js";
 
-const app = express();
+export const app = express();
 
 // Notification request headers
 const TWITCH_MESSAGE_ID = "Twitch-Eventsub-Message-Id".toLowerCase();
@@ -30,15 +31,29 @@ const MESSAGE_TYPE_REVOCATION = "revocation";
 // Prepend this string to the HMAC that's created from the message
 const HMAC_PREFIX = "sha256=";
 
+// Twitch recommends rejecting messages that are older than 10 minutes
+const MAX_MESSAGE_AGE_MS = 10 * 60 * 1000;
+
+// Get a new token slightly before the old one actually expires
+const TOKEN_EXPIRY_MARGIN_SECONDS = 60;
+
+// One response per message, the first match wins
+const SPECIAL_RESPONSES = [
+  { emoji: "☹️" /*frown*/, pattern: /\bno\b/ },
+  { emoji: "☺️" /*smile*/, pattern: /\b(?:yes|yeah|yea)\b/ },
+  { emoji: "🥴" /*weird*/, pattern: /\bwhy\b/ },
+  { emoji: "😉" /*wink*/, pattern: /\b(?:please|pls|plz)\b/ },
+];
+
 let token = {
   access_token: null,
   expires_in: null,
+  expires_at: 0,
   token_type: null,
   user: null,
 };
 
 async function sendMessage(broadcasterId, senderId, message) {
-  await getToken(); // Make sure token is valid
   let data = {
     broadcaster_id: broadcasterId,
     sender_id: senderId,
@@ -47,6 +62,23 @@ async function sendMessage(broadcasterId, senderId, message) {
       process.env.FOR_SOURCE_ONLY?.trim()?.toLowerCase() == "true",
   };
   console.log(`sendMessage:${JSON.stringify(data)}`);
+  let res = await postMessage(data);
+  if (res.status == 401) {
+    // Token was probably invalidated early, retry once with a new one
+    token.expires_at = 0;
+    res = await postMessage(data);
+  }
+  // 200 OK = Successfully sent the message
+  // 400 Bad Request
+  // 401 Unauthorized
+  // 403 Forbidden = The sender is not permitted to send chat messages to the broadcaster’s chat room.
+  // 422 = The message is too large
+  console.log(`${senderId} - ${res.status}:\n${await res.text()}`);
+  return res.ok;
+}
+
+async function postMessage(data) {
+  await getToken(); // Make sure token is valid
   return await fetch("https://api.twitch.tv/helix/chat/messages", {
     method: "POST",
     headers: {
@@ -55,20 +87,6 @@ async function sendMessage(broadcasterId, senderId, message) {
       "Content-Type": "application/json",
     },
     body: JSON.stringify(data),
-  }).then(async (res) => {
-    // 200 OK = Successfully sent the message
-    // 400 Bad Request
-    // 401 Unauthorized
-    // 403 Forbidden = The sender is not permitted to send chat messages to the broadcaster’s chat room.
-    // 422 = The message is too large
-    console.log(
-      `${senderId} - ${res.status}:\n${JSON.stringify(await res.json(), null, 2)}`,
-    );
-    if (res.status >= 200 && res.status < 300) {
-      return true;
-    } else {
-      return false;
-    }
   });
 }
 
@@ -81,7 +99,10 @@ async function getUser(
 }
 
 async function getToken() {
-  if (token.expires_at > Math.floor(Date.now() / 1000)) {
+  if (
+    token.expires_at - TOKEN_EXPIRY_MARGIN_SECONDS >
+    Math.floor(Date.now() / 1000)
+  ) {
     return token; // Skip handling, token should still be valid
   }
   let clientCredentials = await fetch(
@@ -90,25 +111,26 @@ async function getToken() {
       method: "POST",
     },
   );
-  if (clientCredentials.status >= 200 && clientCredentials.status < 300) {
-    let clientCredentialsJson = await clientCredentials.json();
-    let d = Math.floor(Date.now() / 1000) + clientCredentialsJson.expires_in;
-    token = {
-      access_token: clientCredentialsJson.access_token,
-      expires_in: clientCredentialsJson.expires_in,
-      expires_at: d,
-      token_type: clientCredentialsJson.token_type,
-      user: token.user
-        ? token.user
-        : await getUser(
-            process.env.SENDER_ID,
-            process.env.TWITCH_CLIENT_ID,
-            clientCredentialsJson.access_token,
-          ),
-    };
-    console.log("Got new token! Expires at:", new Date(d * 1000));
-    return token;
+  if (!clientCredentials.ok) {
+    throw new Error(`Failed to get token: ${clientCredentials.status}`);
   }
+  let clientCredentialsJson = await clientCredentials.json();
+  let d = Math.floor(Date.now() / 1000) + clientCredentialsJson.expires_in;
+  token = {
+    access_token: clientCredentialsJson.access_token,
+    expires_in: clientCredentialsJson.expires_in,
+    expires_at: d,
+    token_type: clientCredentialsJson.token_type,
+    user: token.user
+      ? token.user
+      : await getUser(
+          process.env.SENDER_ID,
+          process.env.TWITCH_CLIENT_ID,
+          clientCredentialsJson.access_token,
+        ),
+  };
+  console.log("Got new token! Expires at:", new Date(d * 1000));
+  return token;
 }
 
 const limiter = rateLimit();
@@ -151,137 +173,159 @@ app.get("/streamer-and-chatter-auth", limiter, (req, res) => {
 
 app.get("/auth-callback", authCallback);
 
-app.post("/", async (req, res) => {
+app.post("/", (req, res) => {
   let secret = process.env.EVENTSUB_SECRET;
-  let message =
-    req.headers[TWITCH_MESSAGE_ID] +
-    req.headers[TWITCH_MESSAGE_TIMESTAMP] +
-    req.body;
+  // Headers and body can be undefined if the request isn't from Twitch
+  let message = [
+    req.headers[TWITCH_MESSAGE_ID],
+    req.headers[TWITCH_MESSAGE_TIMESTAMP],
+    req.body,
+  ].join("");
   let hmac =
     HMAC_PREFIX +
     crypto.createHmac("sha256", secret).update(message).digest("hex");
 
-  if (verifyMessage(hmac, req.headers[TWITCH_MESSAGE_SIGNATURE])) {
-    // Get JSON object from body, so you can process the message.
-    if (!token.user) await getToken();
-    let notification = JSON.parse(req.body);
-    switch (req.headers[MESSAGE_TYPE]) {
-      case MESSAGE_TYPE_NOTIFICATION:
-        if (notification.subscription.type == "channel.chat.message") {
-          const ignoreNonSource =
-            process.env.IGNORE_NON_SOURCE?.trim()?.toLowerCase() == "true";
-          if (
-            ignoreNonSource &&
-            notification.event.source_broadcaster_user_id &&
-            notification.event.source_broadcaster_user_id !==
-              notification.event.broadcaster_user_id
-          ) {
-            res.sendStatus(204);
-            break;
-          }
-          let msg = notification.event.message.text;
-          let lowercaseMsg = msg.toLowerCase();
-          if (
-            lowercaseMsg.includes(token.user.login) ||
-            lowercaseMsg.includes(token.user.display_name)
-          ) {
-            const specialResponses = [
-              {
-                // frown
-                emoji: "☹️",
-                keywords: ["no"],
-              },
-              {
-                // smile
-                emoji: "☺️",
-                keywords: ["yes", "yeah", "yea"],
-              },
-              {
-                // weird
-                emoji: "🥴",
-                keywords: ["why"],
-              },
-              {
-                // wink
-                emoji: "😉",
-                keywords: ["please", "pls", "plz"],
-              },
-            ];
-            for (let response of specialResponses) {
-              for (let keyword of response.keywords) {
-                if (new RegExp(`\\b${keyword}\\b`, "g").test(lowercaseMsg)) {
-                  await sendMessage(
-                    notification.event.broadcaster_user_id,
-                    process.env.SENDER_ID,
-                    response.emoji,
-                  );
-                  res.sendStatus(204);
-                  break;
-                }
-              }
-            }
-          }
-          const ignoreRegex = process.env.IGNORE_REGEX;
-          if (ignoreRegex) {
-            if (new RegExp(ignoreRegex).test(msg)) {
-              console.log(`Ignored: ${msg}`);
-              res.sendStatus(204);
-              break;
-            }
-          }
-          if (
-            notification.event.chatter_user_id != process.env.SENDER_ID &&
-            buttifiable(msg, 30 /*frequency*/)
-          ) {
-            const buttified = buttify(msg, "butt" /*word*/, 10 /*rate*/);
-            if (buttified) {
-              await sendMessage(
-                notification.event.broadcaster_user_id,
-                process.env.SENDER_ID,
-                buttified,
-              );
-            }
-          }
-        } else {
-          console.log(`Event type: ${notification.subscription.type}`);
-          console.log(JSON.stringify(notification.event, null, 4));
-        }
-        res.sendStatus(204);
-        break;
-      case MESSAGE_TYPE_VERIFICATION:
-        res
-          .set("Content-Type", "text/plain")
-          .status(200)
-          .send(notification.challenge);
-        break;
-      case MESSAGE_TYPE_REVOCATION:
-        res.sendStatus(204);
-        console.log(`${notification.subscription.type} notifications revoked!`);
-        console.log(`reason: ${notification.subscription.status}`);
-        console.log(
-          `condition: ${JSON.stringify(notification.subscription.condition, null, 4)}`,
-        );
-        break;
-      default:
-        res.sendStatus(204);
-        console.log(`Unknown message type: ${req.headers[MESSAGE_TYPE]}`);
-        break;
-    }
-  } else {
+  if (!verifyMessage(hmac, req.headers[TWITCH_MESSAGE_SIGNATURE])) {
     console.log("403 - Signatures didn't match.");
     res.sendStatus(403);
+    return;
+  }
+  if (!isRecent(req.headers[TWITCH_MESSAGE_TIMESTAMP])) {
+    console.log("403 - Message is too old.");
+    res.sendStatus(403);
+    return;
+  }
+
+  // Get JSON object from body, so you can process the message.
+  let notification = JSON.parse(req.body);
+  switch (req.headers[MESSAGE_TYPE]) {
+    case MESSAGE_TYPE_NOTIFICATION:
+      // Respond before processing, otherwise Twitch might time out and retry
+      res.sendStatus(204);
+      if (isDuplicate(req.headers[TWITCH_MESSAGE_ID])) break;
+      handleNotification(notification).catch((err) => {
+        console.error("Failed to handle notification:", err);
+      });
+      break;
+    case MESSAGE_TYPE_VERIFICATION:
+      res
+        .set("Content-Type", "text/plain")
+        .status(200)
+        .send(notification.challenge);
+      break;
+    case MESSAGE_TYPE_REVOCATION:
+      res.sendStatus(204);
+      console.log(`${notification.subscription.type} notifications revoked!`);
+      console.log(`reason: ${notification.subscription.status}`);
+      console.log(
+        `condition: ${JSON.stringify(notification.subscription.condition, null, 4)}`,
+      );
+      break;
+    default:
+      res.sendStatus(204);
+      console.log(`Unknown message type: ${req.headers[MESSAGE_TYPE]}`);
+      break;
   }
 });
 
+async function handleNotification({ subscription, event }) {
+  if (subscription.type != "channel.chat.message") {
+    console.log(`Event type: ${subscription.type}`);
+    console.log(JSON.stringify(event, null, 4));
+    return;
+  }
+  // Never react to the bot's own messages
+  if (event.chatter_user_id == process.env.SENDER_ID) return;
+  const ignoreNonSource =
+    process.env.IGNORE_NON_SOURCE?.trim()?.toLowerCase() == "true";
+  if (
+    ignoreNonSource &&
+    event.source_broadcaster_user_id &&
+    event.source_broadcaster_user_id !== event.broadcaster_user_id
+  ) {
+    return;
+  }
+
+  if (!token.user) await getToken();
+  let msg = event.message.text;
+  let lowercaseMsg = msg.toLowerCase();
+  if (
+    lowercaseMsg.includes(token.user.login) ||
+    lowercaseMsg.includes(token.user.display_name.toLowerCase())
+  ) {
+    const response = SPECIAL_RESPONSES.find(({ pattern }) =>
+      pattern.test(lowercaseMsg),
+    );
+    if (response) {
+      await sendMessage(
+        event.broadcaster_user_id,
+        process.env.SENDER_ID,
+        response.emoji,
+      );
+      return;
+    }
+  }
+
+  const ignoreRegex = process.env.IGNORE_REGEX;
+  if (ignoreRegex && new RegExp(ignoreRegex).test(msg)) {
+    console.log(`Ignored: ${msg}`);
+    return;
+  }
+  if (buttifiable(msg, 30 /*frequency*/)) {
+    const buttified = buttify(msg, "butt" /*word*/, 10 /*rate*/);
+    if (buttified) {
+      await sendMessage(
+        event.broadcaster_user_id,
+        process.env.SENDER_ID,
+        buttified,
+      );
+    }
+  }
+}
+
 function verifyMessage(hmac, verifySignature) {
-  return crypto.timingSafeEqual(
-    Buffer.from(hmac),
-    Buffer.from(verifySignature),
+  const expected = Buffer.from(hmac);
+  const actual = Buffer.from(verifySignature ?? "");
+  // timingSafeEqual throws if the lengths differ
+  return (
+    expected.length === actual.length &&
+    crypto.timingSafeEqual(expected, actual)
   );
 }
 
-const port = process.env.PORT || 3000;
+function isRecent(timestamp) {
+  // An invalid timestamp results in NaN and is therefore not recent
+  return Date.now() - Date.parse(timestamp) <= MAX_MESSAGE_AGE_MS;
+}
 
-app.listen(port, () => {
-  console.log(`Server ready on port ${port}.`);
-});
+// Message id => time it was received. Older messages are already rejected by
+// isRecent, so ids only need to be remembered for MAX_MESSAGE_AGE_MS.
+const seenMessages = new Map();
+
+function isDuplicate(id) {
+  const now = Date.now();
+  for (const [seenId, receivedAt] of seenMessages) {
+    if (now - receivedAt <= MAX_MESSAGE_AGE_MS) break; // Ordered by time
+    seenMessages.delete(seenId);
+  }
+  if (seenMessages.has(id)) return true;
+  seenMessages.set(id, now);
+  return false;
+}
+
+// Only start the server when executed directly, not when imported by the tests
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const port = process.env.PORT || 3000;
+
+  const server = app.listen(port, () => {
+    console.log(`Server ready on port ${port}.`);
+  });
+
+  // Node doesn't exit on SIGTERM by default when running as PID 1 in Docker
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    process.once(signal, () => {
+      console.log(`Received ${signal}, shutting down.`);
+      server.close();
+    });
+  }
+}
