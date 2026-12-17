@@ -19,18 +19,21 @@ like "yes", "no", "why" or "please".
 
 Copy `example.env` to `.env` and replace the values:
 
-| Variable               | Description                                                                     |
-| ---------------------- | ------------------------------------------------------------------------------- |
-| `TWITCH_CLIENT_ID`     | Client ID of the Twitch application                                             |
-| `TWITCH_CLIENT_SECRET` | Client secret of the Twitch application                                         |
-| `TWITCH_REDIRECT_URI`  | Address of `/auth-callback`, must also be registered in the Twitch application  |
-| `URL`                  | Public HTTPS address of the bot, used when creating subscriptions               |
-| `SENDER_ID`            | Twitch user ID of the bot account                                               |
-| `PORT`                 | Port the bot listens on, 3000 by default                                        |
-| `EVENTSUB_SECRET`      | Random string of 10 to 100 characters that Twitch uses to sign webhook requests |
-| `FOR_SOURCE_ONLY`      | `true` to send messages only to the source channel during shared chat           |
-| `IGNORE_REGEX`         | Messages matching this regular expression are not buttified                     |
-| `IGNORE_NON_SOURCE`    | `true` to ignore shared chat messages from other channels                       |
+| Variable               | Description                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------- |
+| `TWITCH_CLIENT_ID`     | Client ID of the Twitch application                                                   |
+| `TWITCH_CLIENT_SECRET` | Client secret of the Twitch application                                               |
+| `TWITCH_REDIRECT_URI`  | Address of `/auth-callback`, must also be registered in the Twitch application        |
+| `URL`                  | Public HTTPS address of the bot, used when creating subscriptions                     |
+| `SENDER_ID`            | Twitch user ID of the bot account                                                     |
+| `PORT`                 | Port the bot listens on, 3000 by default                                              |
+| `EVENTSUB_SECRET`      | Random string of 10 to 100 characters that Twitch uses to sign webhook requests       |
+| `FOR_SOURCE_ONLY`      | `true` to send messages only to the source channel during shared chat                 |
+| `IGNORE_REGEX`         | Messages matching this regular expression are not buttified                           |
+| `IGNORE_NON_SOURCE`    | `true` to ignore shared chat messages from other channels                             |
+| `BUTTIFY_WORD`         | Word that replaces syllables, `butt` by default                                       |
+| `BUTTIFY_FREQUENCY`    | On average, one in this many messages is picked for buttifying, 30 by default         |
+| `BUTTIFY_RATE`         | On average, one in this many syllables of a picked message is replaced, 10 by default |
 
 The port in `TWITCH_REDIRECT_URI` has to match the port the bot is reachable on.
 
