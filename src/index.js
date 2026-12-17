@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { getUser as getUserImpl } from "./utils.js";
+import { getUser as getUserImpl, requestToken } from "./utils.js";
 import { buttifiable, buttify } from "./buttify.js";
 import crypto from "crypto";
 import express from "express";
@@ -105,16 +105,7 @@ async function getToken() {
   ) {
     return token; // Skip handling, token should still be valid
   }
-  let clientCredentials = await fetch(
-    `https://id.twitch.tv/oauth2/token?client_id=${process.env.TWITCH_CLIENT_ID}&client_secret=${process.env.TWITCH_CLIENT_SECRET}&grant_type=client_credentials`,
-    {
-      method: "POST",
-    },
-  );
-  if (!clientCredentials.ok) {
-    throw new Error(`Failed to get token: ${clientCredentials.status}`);
-  }
-  let clientCredentialsJson = await clientCredentials.json();
+  let clientCredentialsJson = await requestToken();
   let d = Math.floor(Date.now() / 1000) + clientCredentialsJson.expires_in;
   token = {
     access_token: clientCredentialsJson.access_token,
