@@ -1,4 +1,8 @@
+import crypto from "crypto";
 import { getUser as getUserImpl } from "./utils.js";
+
+const STATE_COOKIE = "oauth_state";
+const STATE_MAX_AGE_MS = 10 * 60 * 1000;
 
 async function getUser(
   id,
@@ -9,9 +13,38 @@ async function getUser(
 }
 
 function redirect(res, clientId, redirectUri, scopes) {
-  res.redirect(
-    `https://id.twitch.tv/oauth2/authorize?client_id=${clientId}&redirect_uri=${redirectUri}&response_type=code&scope=${encodeURIComponent(scopes.join(" "))}`,
-  );
+  // Twitch sends the state back to the callback, where it has to match the
+  // cookie. This makes sure that the same browser started the login.
+  const state = crypto.randomBytes(16).toString("hex");
+  res.cookie(STATE_COOKIE, state, {
+    ...stateCookieOptions(redirectUri),
+    maxAge: STATE_MAX_AGE_MS,
+  });
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    scope: scopes.join(" "),
+    state,
+  });
+  res.redirect(`https://id.twitch.tv/oauth2/authorize?${params}`);
+}
+
+function stateCookieOptions(redirectUri) {
+  return {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: redirectUri.startsWith("https://"),
+  };
+}
+
+function hasValidState(req) {
+  const cookie = req.headers.cookie
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${STATE_COOKIE}=`));
+  const expected = cookie?.slice(STATE_COOKIE.length + 1);
+  return !!expected && req.query.state === expected;
 }
 
 export function streamerAuth(res, clientId, redirectUri) {
@@ -62,6 +95,16 @@ function getForWhom(scopes) {
 export async function authCallback(req, res) {
   res.setHeader("content-type", "text/plain");
   if (req.query.code) {
+    if (!hasValidState(req)) {
+      res
+        .status(403)
+        .send("The login is invalid or has expired. Please start it again.");
+      return;
+    }
+    res.clearCookie(
+      STATE_COOKIE,
+      stateCookieOptions(process.env.TWITCH_REDIRECT_URI),
+    );
     const authCode = req.query.code;
     const fetchResponse = await fetch("https://id.twitch.tv/oauth2/token", {
       method: "POST",
