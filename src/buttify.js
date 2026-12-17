@@ -3,6 +3,7 @@
 import { syllablize } from "./fast-syllablize.js";
 
 const ExpectedProbability = 0.95;
+const MaxMessageLength = 500; // Twitch chat message limit
 const NonWordPattern =
   /(https?:\/\/(?:www\.)?[-A-Z0-9@:%._\+~#=]{1,256}(?:\.[A-Z0-9()]{1,6})?\b(?:[-A-Z0-9()@:%_\+.~#?&\/=]*)|<?(?:a?:?\w{2,32}:|#|@[!&]?)\d{17,19}>?|[^A-Z]+)/gi;
 const WordPattern = /^[A-Z]+$/i;
@@ -110,7 +111,7 @@ class ButtifiedContent {
   }
 
   get valid() {
-    return this.buttified && this.length <= 2000;
+    return this.buttified && this.length <= MaxMessageLength;
   }
 
   buttify() {
