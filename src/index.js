@@ -115,6 +115,10 @@ const limiter = rateLimit();
 
 app.use(helmet());
 
+// Use the visitor's IP from X-Forwarded-For if the request comes from a local
+// proxy like cloudflared, otherwise all visitors would share one rate limit
+app.set("trust proxy", ["loopback", "uniquelocal"]);
+
 app.use(
   express.raw({
     type: "application/json",
@@ -149,7 +153,7 @@ app.get("/streamer-and-chatter-auth", limiter, (req, res) => {
   );
 });
 
-app.get("/auth-callback", authCallback);
+app.get("/auth-callback", limiter, authCallback);
 
 app.post("/", async (req, res) => {
   let secret = process.env.EVENTSUB_SECRET;
